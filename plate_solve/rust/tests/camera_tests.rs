@@ -53,7 +53,12 @@ fn xt30_fills_in_sensor_and_image_size() {
 fn sensor_is_aps_c_3_by_2() {
     assert_close(XT30_SENSOR_W_MM, 23.5, 1e-12, "sensor width");
     assert_close(XT30_SENSOR_H_MM, 15.6, 1e-12, "sensor height");
-    assert_close(XT30_SENSOR_W_MM / XT30_SENSOR_H_MM, 1.5, 0.01, "aspect ratio");
+    assert_close(
+        XT30_SENSOR_W_MM / XT30_SENSOR_H_MM,
+        1.5,
+        0.01,
+        "aspect ratio",
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -76,7 +81,12 @@ fn focal_length_px_scales_with_image_width() {
 
 #[test]
 fn focal_length_px_proportional_to_focal_length() {
-    assert_close(cam50().focal_length_px() / cam16().focal_length_px(), 50.0 / 16.0, 1e-12, "50/16");
+    assert_close(
+        cam50().focal_length_px() / cam16().focal_length_px(),
+        50.0 / 16.0,
+        1e-12,
+        "50/16",
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -109,7 +119,10 @@ fn fov_does_not_depend_on_image_size() {
 fn fov_agrees_with_focal_length_px() {
     // Horizontal FOV computed from pixels must match the mm-based formula
     for c in [cam16(), cam50()] {
-        let from_px = 2.0 * (c.width_px as f64 / 2.0).atan2(c.focal_length_px()).to_degrees();
+        let from_px = 2.0
+            * (c.width_px as f64 / 2.0)
+                .atan2(c.focal_length_px())
+                .to_degrees();
         assert_close(c.fov_deg().0, from_px, 1e-9, "fov from pixels");
     }
 }
@@ -119,7 +132,10 @@ fn fov_shrinks_as_focal_length_grows() {
     let mut last = f64::INFINITY;
     for f in [8.0, 16.0, 23.0, 35.0, 50.0, 200.0] {
         let (w, _) = CameraModel::xt30(f, W, H).fov_deg();
-        assert!(w < last, "FOV at {f} mm ({w}) not smaller than previous ({last})");
+        assert!(
+            w < last,
+            "FOV at {f} mm ({w}) not smaller than previous ({last})"
+        );
         assert!(w > 0.0 && w < 180.0, "FOV at {f} mm out of range: {w}");
         last = w;
     }

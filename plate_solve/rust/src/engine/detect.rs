@@ -13,21 +13,46 @@
 
 use super::types::{DetectedStar, DetectionConfig, GrayImage};
 
-pub fn median(numbers: Vec<f64>) -> f64 {
-    let sorted = numbers.sort_unstable();
-    let mid = sorted.len()/2.0;
-    if sorted.len()%2 == 0 {
-        return (sorted[mid-1]+sorted[mid])/2;
+/// Median of a list. Reorders the list. Panics if it is empty.
+pub fn median(numbers: &mut [f32]) -> f32 {
+    numbers.sort_unstable_by(|a, b| a.total_cmp(b));
+    let mid = numbers.len() / 2;
+    if numbers.len() % 2 == 0 {
+        (numbers[mid - 1] + numbers[mid]) / 2.0
     } else {
-        return sorted[mid];
+        numbers[mid]
     }
 }
 
 /// Run the full detection pipeline. Returns stars brightest first.
 pub fn detect_stars(img: &GrayImage, cfg: &DetectionConfig) -> Vec<DetectedStar> {
     // TODO: chain the steps below.
-    let _ = (img, meta, cfg);
-    todo!()
+    let background = BackgroundMap::estimate_background(img, cfg.background_tile_px);
+    let mask = background.threshold(img, cfg.sigma_threshold);
+    let blobs = label_blobs(&mask, img.width, img.height);
+
+    let margin = cfg.edge_margin_px as f64;
+    let (w, h) = (img.width as f64, img.height as f64);
+    let mut stars = Vec::new();
+    for blob in &blobs {
+        let n = blob.pixels.len() as u32;
+        if n < cfg.min_pixels || n > cfg.max_pixels {
+            continue; // noise speck, or glow / cloud / foreground light
+        }
+        let star = measure_blob(blob, img, &background);
+        if cfg.reject_hot_pixels && looks_like_hot_pixel(&star, blob) {
+            continue;
+        }
+        if star.x < margin || star.y < margin || star.x > w - margin || star.y > h - margin {
+            continue; // too close to the edge
+        }
+        stars.push(star);
+    }
+
+    // 5. Brightest first, keep the best N
+    stars.sort_by(|a, b| b.flux.total_cmp(&a.flux));
+    stars.truncate(cfg.max_stars);
+    stars
 }
 
 /// Sky brightness and noise across the image, one value per tile.
@@ -48,7 +73,14 @@ pub struct BackgroundMap {
 
 impl BackgroundMap {
     /// (level, noise) of one tile, `w` x `h` pixels, at tile position (tile_x, tile_y).
-    fn find_level(img: &GrayImage, tile_x: u32, tile_y: u32, tile_px: u32, w: u32, h: u32) -> (f32, f32) {
+    fn find_level(
+        img: &GrayImage,
+        tile_x: u32,
+        tile_y: u32,
+        tile_px: u32,
+        w: u32,
+        h: u32,
+    ) -> (f32, f32) {
         let mut tile: Vec<f32> = Vec::with_capacity((w * h) as usize);
         for y in 0..h {
             for x in 0..w {
@@ -76,7 +108,14 @@ impl BackgroundMap {
             }
             // narrower final column
             if final_column_size > 0 {
-                let (level, noise) = Self::find_level(img, complete_columns, r, tile_px, final_column_size, tile_px);
+                let (level, noise) = Self::find_level(
+                    img,
+                    complete_columns,
+                    r,
+                    tile_px,
+                    final_column_size,
+                    tile_px,
+                );
                 levels.push(level);
                 noises.push(noise);
             }
@@ -84,14 +123,21 @@ impl BackgroundMap {
         // shorter final row
         if final_row_size > 0 {
             for c in 0..complete_columns {
-                let (level, noise) = Self::find_level(img, c, complete_rows, tile_px, tile_px, final_row_size);
+                let (level, noise) =
+                    Self::find_level(img, c, complete_rows, tile_px, tile_px, final_row_size);
                 levels.push(level);
                 noises.push(noise);
             }
             // bottom-right corner tile
             if final_column_size > 0 {
-                let (level, noise) =
-                    Self::find_level(img, complete_columns, complete_rows, tile_px, final_column_size, final_row_size);
+                let (level, noise) = Self::find_level(
+                    img,
+                    complete_columns,
+                    complete_rows,
+                    tile_px,
+                    final_column_size,
+                    final_row_size,
+                );
                 levels.push(level);
                 noises.push(noise);
             }
@@ -123,27 +169,24 @@ impl BackgroundMap {
     }
 
     /// true for pixels brighter than background + sigma * noise.
-    pub fn threshold(&self, img: &GrayImage,sigma: f32) -> Vec<bool> {
+    pub fn threshold(&self, img: &GrayImage, sigma: f32) -> Vec<bool> {
         let mut thresh: Vec<bool> = Vec::new();
         for y in 0..img.height {
             for x in 0..img.width {
-                let (back,noise) = self.at(x,y);
-                thresh.push(back+sigma*noise<img.get(x,y));
+                let (back, noise) = self.at(x, y);
+                thresh.push(back + sigma * noise < img.get(x, y));
             }
         }
         thresh
     }
 }
 
-
-
-
-
 /// A connected group of above-threshold pixels.
 #[derive(Debug, Clone)]
 pub struct Blob {
     /// Pixel coordinates belonging to the blob.
     pub pixels: Vec<(u32, u32)>,
+    /// Bounding box (inclusive).
     pub min_x: u32,
     pub min_y: u32,
     pub max_x: u32,
@@ -152,19 +195,112 @@ pub struct Blob {
 
 /// Group touching pixels (8-connectivity) into blobs.
 pub fn label_blobs(mask: &[bool], width: u32, height: u32) -> Vec<Blob> {
-    let _ = (mask, width, height);
-    todo!()
+    let mut visited = vec![false; mask.len()];
+    let mut blobs = Vec::new();
+    // Pixels waiting to be added to the current blob (our own stack, not recursion)
+    let mut stack: Vec<(u32, u32)> = Vec::new();
+
+    for start_y in 0..height {
+        for start_x in 0..width {
+            let start = (start_y * width + start_x) as usize;
+            if !mask[start] || visited[start] {
+                continue;
+            }
+
+            // New blob: flood-fill outwards from this pixel
+            let mut blob = Blob {
+                pixels: Vec::new(),
+                min_x: start_x,
+                min_y: start_y,
+                max_x: start_x,
+                max_y: start_y,
+            };
+            visited[start] = true;
+            stack.push((start_x, start_y));
+
+            while let Some((x, y)) = stack.pop() {
+                blob.pixels.push((x, y));
+                blob.min_x = blob.min_x.min(x);
+                blob.min_y = blob.min_y.min(y);
+                blob.max_x = blob.max_x.max(x);
+                blob.max_y = blob.max_y.max(y);
+
+                // The 8 neighbours, skipping any outside the image
+                for ny in y.saturating_sub(1)..=(y + 1).min(height - 1) {
+                    for nx in x.saturating_sub(1)..=(x + 1).min(width - 1) {
+                        let i = (ny * width + nx) as usize;
+                        if mask[i] && !visited[i] {
+                            visited[i] = true; // mark when queued, so it's only queued once
+                            stack.push((nx, ny));
+                        }
+                    }
+                }
+            }
+            blobs.push(blob);
+        }
+    }
+    blobs
 }
 
 /// Background-subtracted, brightness-weighted centroid, flux and size.
 /// Remember the +0.5 so centres match the truth-file pixel convention.
 pub fn measure_blob(blob: &Blob, img: &GrayImage, bg: &BackgroundMap) -> DetectedStar {
-    let _ = (blob, img, bg);
-    todo!()
+    let mut sum_w = 0.0f64;
+    let mut sum_wx = 0.0f64;
+    let mut sum_wy = 0.0f64;
+    let mut peak = 0.0f32;
+
+    // First pass: total light and centroid
+    for &(x, y) in &blob.pixels {
+        let value = img.get(x, y);
+        let (level, _) = bg.at(x, y);
+        let w = (value - level).max(0.0) as f64; // light above the sky
+        sum_w += w;
+        sum_wx += w * (x as f64 + 0.5);
+        sum_wy += w * (y as f64 + 0.5);
+        peak = peak.max(value);
+    }
+
+    // Every blob pixel is above the threshold, so sum_w > 0; guard anyway
+    let (cx, cy) = if sum_w > 0.0 {
+        (sum_wx / sum_w, sum_wy / sum_w)
+    } else {
+        let (x, y) = blob.pixels[0];
+        (x as f64 + 0.5, y as f64 + 0.5)
+    };
+
+    // Second pass: spread of the light around the centre -> size
+    let mut sum_wr2 = 0.0f64;
+    for &(x, y) in &blob.pixels {
+        let (level, _) = bg.at(x, y);
+        let w = (img.get(x, y) - level).max(0.0) as f64;
+        let dx = x as f64 + 0.5 - cx;
+        let dy = y as f64 + 0.5 - cy;
+        sum_wr2 += w * (dx * dx + dy * dy);
+    }
+    // r^2 averages two axes, so sigma^2 per axis = <r^2> / 2
+    let sigma = if sum_w > 0.0 {
+        (sum_wr2 / sum_w / 2.0).sqrt()
+    } else {
+        0.0
+    };
+
+    DetectedStar {
+        x: cx,
+        y: cy,
+        flux: sum_w,
+        peak,
+        npix: blob.pixels.len() as u32,
+        fwhm_px: 2.3548 * sigma,
+        saturated: peak >= 0.98,
+    }
 }
 
 /// A single very sharp pixel with no spread is a hot pixel, not a star.
+/// Real stars at these image scales are ~1.5-2 px across, so they always
+/// light up several pixels with the light spread between them.
 pub fn looks_like_hot_pixel(star: &DetectedStar, blob: &Blob) -> bool {
-    let _ = (star, blob);
-    todo!()
+    /// Below this size the light is concentrated in essentially one pixel.
+    const MIN_STAR_FWHM_PX: f64 = 0.8;
+    blob.pixels.len() == 1 || star.fwhm_px < MIN_STAR_FWHM_PX
 }

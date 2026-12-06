@@ -105,7 +105,10 @@ fn luminance_keeps_size_and_pixel_order() {
     assert_eq!((img.width, img.height), (3, 2));
     assert_eq!(img.pixels.len(), 6);
     for i in 1..6 {
-        assert!(img.pixels[i] > img.pixels[i - 1], "order wrong at index {i}");
+        assert!(
+            img.pixels[i] > img.pixels[i - 1],
+            "order wrong at index {i}"
+        );
     }
 }
 
@@ -195,7 +198,10 @@ fn brightness_values_look_like_a_night_sky() {
     let max = img.pixels.iter().cloned().fold(0.0f32, f32::max);
     assert!(sky > 0.003 && sky < 0.2, "sky level looks wrong: {sky}");
     assert!(max > 0.5, "brightest pixel too dim for a star field: {max}");
-    assert!(max > 10.0 * sky, "stars barely brighter than sky: max {max}, sky {sky}");
+    assert!(
+        max > 10.0 * sky,
+        "stars barely brighter than sky: max {max}, sky {sky}"
+    );
 }
 
 #[test]
