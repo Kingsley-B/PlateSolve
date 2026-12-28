@@ -76,9 +76,14 @@ pub struct DetectionConfig {
     pub sigma_threshold: f32,
     /// Blobs smaller than this are noise or hot pixels.
     pub min_pixels: u32,
-    /// Blobs larger than this are clouds, glow, the Moon, foreground lights...
+    /// Unsaturated blobs larger than this are foliage, clouds, glow...
+    /// (Pixel limits are for full-size images; scale them down if binning.)
     pub max_pixels: u32,
-    /// Keep only the brightest N stars (the solver needs ~20-50).
+    /// Saturated blobs may be this large: very bright stars spread out, but
+    /// anything bigger is the Moon or a foreground light.
+    pub max_pixels_saturated: u32,
+    /// Keep only the brightest N stars in the whole frame. Generous, because
+    /// the solver crops first and then picks its own brightest 100.
     pub max_stars: usize,
     /// Ignore stars this close to the edge (partial, vignetted, distorted).
     pub edge_margin_px: u32,
@@ -93,7 +98,8 @@ impl Default for DetectionConfig {
             sigma_threshold: 5.0,
             min_pixels: 3,
             max_pixels: 500,
-            max_stars: 50,
+            max_pixels_saturated: 2000,
+            max_stars: 1000,
             edge_margin_px: 10,
             background_tile_px: 64,
             reject_hot_pixels: true,
@@ -101,19 +107,43 @@ impl Default for DetectionConfig {
     }
 }
 
+/// How a lens shifts stars away from where a perfect lens would put them
+/// (the Brown-Conrady model).
+///
+/// With (x, y) measured from the image centre, x right and y down, in units
+/// where the corner of the full frame is at r = 1:
+///
+/// ```text
+/// x_d = x * (1 + k1*r^2 + k2*r^4) + 2*p1*x*y + p2*(r^2 + 2*x^2)
+/// y_d = y * (1 + k1*r^2 + k2*r^4) + p1*(r^2 + 2*y^2) + 2*p2*x*y
+/// ```
+///
+/// `k1` means the same as in the truth files. These units don't depend on the
+/// number of pixels, so the values still hold for a resized (uncropped) photo.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct LensDistortion {
+    /// Radial terms: the same in every direction (negative = barrel).
+    pub k1: f64,
+    pub k2: f64,
+    /// Tilt terms: one side of the frame differs from the other.
+    pub p1: f64,
+    pub p2: f64,
+}
+
 /// Settings passed to the pattern-matching solver for one image.
 #[derive(Debug, Clone)]
 pub struct SolveOptions {
-    /// Expected horizontal field of view, from the lens and sensor.
+    /// Expected horizontal field of view of the whole frame (before any
+    /// cropping), from the lens and sensor.
     pub fov_estimate_deg: f64,
     /// How wrong the estimate is allowed to be (None = solver default).
     pub fov_max_error_deg: Option<f64>,
-    /// Use at most this many of the brightest detected stars.
+    /// Use at most this many of the brightest stars inside the crop.
     pub max_stars: usize,
     /// Give up after this long.
     pub timeout_ms: u64,
-    /// Known radial distortion to remove before solving (None = assume none).
-    pub distortion_k1: Option<f64>,
+    /// Known lens distortion to remove before solving (None = assume none).
+    pub distortion: Option<LensDistortion>,
 }
 
 /// One detected star that the solver identified in the catalogue.
@@ -152,7 +182,12 @@ pub struct Solution {
 pub enum SolveError {
     Io(std::io::Error),
     ImageDecode(String),
-    NotEnoughStars { found: usize, needed: usize },
+    /// The solver was given something it can't work with (e.g. a rotated photo).
+    InvalidInput(String),
+    NotEnoughStars {
+        found: usize,
+        needed: usize,
+    },
     NoMatch,
     Timeout,
     Database(String),
@@ -160,7 +195,17 @@ pub enum SolveError {
 
 impl fmt::Display for SolveError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        todo!("a short human-readable message per variant")
+        match self {
+            SolveError::Io(e) => write!(f, "could not read file: {e}"),
+            SolveError::ImageDecode(msg) => write!(f, "could not decode image: {msg}"),
+            SolveError::InvalidInput(msg) => write!(f, "invalid input: {msg}"),
+            SolveError::NotEnoughStars { found, needed } => {
+                write!(f, "found {found} stars, need at least {needed}")
+            }
+            SolveError::NoMatch => write!(f, "no matching star pattern found"),
+            SolveError::Timeout => write!(f, "solver timed out"),
+            SolveError::Database(msg) => write!(f, "solver database error: {msg}"),
+        }
     }
 }
 

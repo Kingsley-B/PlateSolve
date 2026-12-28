@@ -12,7 +12,7 @@
 //! Reference design worth reading: cedar-detect (Rust).
 
 use super::types::{DetectedStar, DetectionConfig, GrayImage};
-
+const MIN_NOISE: f32 = 1.0 / (255.0 * 12.92);
 /// Median of a list. Reorders the list. Panics if it is empty.
 pub fn median(numbers: &mut [f32]) -> f32 {
     numbers.sort_unstable_by(|a, b| a.total_cmp(b));
@@ -26,7 +26,6 @@ pub fn median(numbers: &mut [f32]) -> f32 {
 
 /// Run the full detection pipeline. Returns stars brightest first.
 pub fn detect_stars(img: &GrayImage, cfg: &DetectionConfig) -> Vec<DetectedStar> {
-    // TODO: chain the steps below.
     let background = BackgroundMap::estimate_background(img, cfg.background_tile_px);
     let mask = background.threshold(img, cfg.sigma_threshold);
     let blobs = label_blobs(&mask, img.width, img.height);
@@ -36,10 +35,18 @@ pub fn detect_stars(img: &GrayImage, cfg: &DetectionConfig) -> Vec<DetectedStar>
     let mut stars = Vec::new();
     for blob in &blobs {
         let n = blob.pixels.len() as u32;
-        if n < cfg.min_pixels || n > cfg.max_pixels {
-            continue; // noise speck, or glow / cloud / foreground light
+        if n < cfg.min_pixels || n > cfg.max_pixels.max(cfg.max_pixels_saturated) {
+            continue; // noise speck, or too big to be any star
         }
         let star = measure_blob(blob, img, &background);
+        let max_pixels = if star.saturated {
+            cfg.max_pixels_saturated
+        } else {
+            cfg.max_pixels
+        };
+        if n > max_pixels {
+            continue; // foliage / cloud / glow, or a foreground light
+        }
         if cfg.reject_hot_pixels && looks_like_hot_pixel(&star, blob) {
             continue;
         }
@@ -89,7 +96,7 @@ impl BackgroundMap {
         }
         let level = median(&mut tile);
         let mut deviations: Vec<f32> = tile.iter().map(|p| (p - level).abs()).collect();
-        (level, 1.4826 * median(&mut deviations))
+        (level, (1.4826 * median(&mut deviations)).max(MIN_NOISE))
     }
 
     /// Measure the sky in tiles, ignoring the stars themselves.

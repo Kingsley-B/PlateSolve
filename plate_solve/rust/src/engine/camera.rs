@@ -3,11 +3,33 @@
 
 use std::path::PathBuf;
 
+use super::types::LensDistortion;
+
 /// Fujifilm X-T30 APS-C sensor size in millimetres.
 pub const XT30_SENSOR_W_MM: f64 = 23.5;
 pub const XT30_SENSOR_H_MM: f64 = 15.6;
 
-const LENSES: [f64; 2] = [16.0, 50.0];
+/// XC16-50mmF3.5-5.6 OIS II at 16 mm. Measured by matching stars in
+/// DSCF0014-0022 (camera JPEGs) to Gaia; belongs to this copy of the lens.
+const DISTORTION_16MM: LensDistortion = LensDistortion {
+    k1: -0.04482,
+    k2: 0.03808,
+    p1: 0.00242,
+    p2: -0.00453,
+};
+
+/// XC50-230mmF4.5-6.7 OIS II at 50 mm, measured from DSCF0023-0027.
+const DISTORTION_50MM: LensDistortion = LensDistortion {
+    k1: 0.00262,
+    k2: 0.00046,
+    p1: -0.00020,
+    p2: -0.00039,
+};
+
+/// (focal length in mm, crop fraction, distortion) for each lens. The 16 mm
+/// lens is distorted towards the edges, so only its central half is solved.
+const LENSES: [(f64, f64, LensDistortion); 2] =
+    [(16.0, 0.5, DISTORTION_16MM), (50.0, 1.0, DISTORTION_50MM)];
 
 /// The geometry of one photo.
 #[derive(Debug, Clone, Copy)]
@@ -64,16 +86,23 @@ impl CameraModel {
 pub struct LensProfile {
     pub name: String,
     pub focal_length_mm: f64,
+    /// Fraction of the image width and height to solve, about the centre
+    /// (1.0 = the whole frame).
+    pub crop_fraction: f64,
+    /// Measured distortion of this lens (None = not measured).
+    pub distortion: Option<LensDistortion>,
     /// Solver database built for this lens (see database.rs).
     pub database_path: PathBuf,
 }
 
 pub fn lens_profiles(database_dir: &std::path::Path) -> Vec<LensProfile> {
     let mut profiles = Vec::new();
-    for &focal in &LENSES {
+    for &(focal, crop_fraction, distortion) in &LENSES {
         profiles.push(LensProfile {
             name: format!("{focal} mm"),
             focal_length_mm: focal,
+            crop_fraction,
+            distortion: Some(distortion),
             database_path: database_dir.join(format!("solver_{focal}mm.bin")),
         });
     }

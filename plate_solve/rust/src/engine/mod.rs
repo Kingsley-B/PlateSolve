@@ -78,7 +78,7 @@ pub fn solve_jpeg_bytes(
     // 2. camera::CameraModel::xt30      using EXIF focal length if present,
     //                                   else profile.focal_length_mm
     // 3. detect::detect_stars           (time it)
-    // 4. build SolveOptions from the camera model (FOV estimate + tolerance)
+    // 4. solve::default_options(&cam, profile.distortion)
     // 5. solve::solve_stars             (time it)
     // 6. assemble SolveReport
     let _ = (bytes, db, profile, detect_cfg);

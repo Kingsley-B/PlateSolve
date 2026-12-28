@@ -491,6 +491,46 @@ fn ignores_large_glows() {
     assert!((found[0].x - 300.0).abs() < 0.2);
 }
 
+/// Sky with a uniform disc centred on a tile corner, so that it covers only a
+/// small part of each background tile.
+fn sky_with_disc(radius: f64, value: f32) -> GrayImage {
+    let mut img = sky(400, 300, 0.03, 0.004, 21);
+    for y in 0..img.height {
+        for x in 0..img.width {
+            let (dx, dy) = (x as f64 + 0.5 - 192.0, y as f64 + 0.5 - 128.0);
+            if dx * dx + dy * dy <= radius * radius {
+                img.set(x, y, value);
+            }
+        }
+    }
+    img
+}
+
+#[test]
+fn keeps_large_saturated_star() {
+    // ~800 px, like the brightest star in DSCF0023
+    let found = detect_stars(&sky_with_disc(16.0, 1.0), &DetectionConfig::default());
+    assert_eq!(found.len(), 1, "found {found:?}");
+    assert!(found[0].saturated);
+    assert!(found[0].npix > DetectionConfig::default().max_pixels);
+    assert_close(found[0].x, 192.0, 0.1, "x");
+    assert_close(found[0].y, 128.0, 0.1, "y");
+}
+
+#[test]
+fn ignores_large_unsaturated_blob() {
+    // Same size but not saturated: foliage or cloud, not a star
+    let found = detect_stars(&sky_with_disc(16.0, 0.4), &DetectionConfig::default());
+    assert!(found.is_empty(), "found {found:?}");
+}
+
+#[test]
+fn ignores_huge_saturated_blob() {
+    // ~2800 px: the Moon or a street light, even though it is saturated
+    let found = detect_stars(&sky_with_disc(30.0, 1.0), &DetectionConfig::default());
+    assert!(found.is_empty(), "found {found:?}");
+}
+
 #[test]
 fn keeps_only_max_stars() {
     let mut img = sky(600, 400, 0.03, 0.004, 19);
@@ -544,6 +584,10 @@ mod truth_files {
             .collect()
     }
 
+    /// Score only the brightest detections: the truth files leave out the
+    /// faintest stars, so with more than this we'd find stars they don't list.
+    const SCORED_STARS: usize = 100;
+
     struct Score {
         detected: usize,
         recall_brightest_30: f64,
@@ -553,7 +597,7 @@ mod truth_files {
 
     fn score(stem: &str) -> Score {
         let (img, _) = load_jpeg(&testdata(&format!("{stem}.jpg"))).unwrap();
-        let cfg = DetectionConfig::default();
+        let cfg = DetectionConfig { max_stars: SCORED_STARS, ..Default::default() };
         let found = detect_stars(&img, &cfg);
         let truth = truth_stars(stem);
 
@@ -605,7 +649,7 @@ mod truth_files {
             s.median_offset_px,
             s.unmatched
         );
-        assert_eq!(s.detected, DetectionConfig::default().max_stars, "{stem}: too few stars");
+        assert_eq!(s.detected, SCORED_STARS, "{stem}: too few stars");
         assert!(s.recall_brightest_30 >= 0.9, "{stem}: recall {:.2}", s.recall_brightest_30);
         assert!(s.median_offset_px < 0.3, "{stem}: offset {:.3}", s.median_offset_px);
         assert!(s.unmatched <= 3, "{stem}: {} detections match no star", s.unmatched);
